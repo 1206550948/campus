@@ -1,0 +1,88 @@
+name: build-unsigned-ipa
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: macos-15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Extract native project zip
+        run: |
+          set -e
+          rm -rf gxufl-campus-box-ios
+          unzip -q gxufl-campus-box-ios.zip
+          test -f gxufl-campus-box-ios/project.yml
+          test -f gxufl-campus-box-ios/GXUFLCampusBox/GXUFLCampusBoxApp.swift
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        working-directory: gxufl-campus-box-ios
+        run: xcodegen generate
+
+      - name: Archive unsigned iOS device build
+        working-directory: gxufl-campus-box-ios
+        run: |
+          set -e
+          xcodebuild archive \
+            -project GXUFLCampusBox.xcodeproj \
+            -scheme GXUFLCampusBox \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -archivePath "$PWD/build/GXUFLCampusBox.xcarchive" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            DEVELOPMENT_TEAM="" \
+            PROVISIONING_PROFILE_SPECIFIER=""
+
+      - name: Package unsigned IPA
+        working-directory: gxufl-campus-box-ios
+        run: |
+          set -e
+          mkdir -p build/Payload
+          cp -R "build/GXUFLCampusBox.xcarchive/Products/Applications/GXUFLCampusBox.app" build/Payload/
+          cd build
+          zip -qry GXUFLCampusBox-unsigned.ipa Payload
+
+      - name: Verify unsigned package
+        working-directory: gxufl-campus-box-ios
+        run: |
+          set -e
+          APP="build/Payload/GXUFLCampusBox.app"
+          test -f "build/GXUFLCampusBox-unsigned.ipa"
+          test -f "$APP/GXUFLCampusBox"
+          test -d "$APP/web"
+          test -f "$APP/web/index.html"
+          test ! -d "$APP/_CodeSignature"
+          test ! -f "$APP/embedded.mobileprovision"
+          file "$APP/GXUFLCampusBox"
+          plutil -p "$APP/Info.plist" | grep -E "CFBundleDisplayName|CFBundleIdentifier"
+          echo "SHA256:"
+          shasum -a 256 "build/GXUFLCampusBox-unsigned.ipa"
+
+      - name: Upload unsigned IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: gxufl-campus-box-unsigned-ipa
+          path: gxufl-campus-box-ios/build/GXUFLCampusBox-unsigned.ipa
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Attach IPA to GitHub Release (tags v*)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: gxufl-campus-box-ios/build/GXUFLCampusBox-unsigned.ipa
+          generate_release_notes: true
